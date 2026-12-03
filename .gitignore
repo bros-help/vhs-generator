@@ -1,0 +1,23 @@
+# Node / Next.js
+node_modules/
+web/.next/
+web/out/
+web/dist/
+.vercel/
+*.tsbuildinfo
+next-env.d.ts
+
+# Python / Virtual Camera
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.png
+*.webm
+*.mp4
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.env
+.env*.local
