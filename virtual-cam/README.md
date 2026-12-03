@@ -47,18 +47,30 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### Windows 10 / 11 (OBS Virtual Camera)
+### Windows 10 / 11 (`.exe` Installer or Python)
 
-1. Install [OBS Studio](https://obsproject.com/) (v30+).
-2. Open OBS once, click **Start Virtual Camera**, then **Stop Virtual Camera**, and close OBS (this registers the virtual camera driver).
-3. Set up the Python environment in PowerShell:
+#### Option A: Windows Installer (Recommended)
+1. Install [OBS Studio](https://obsproject.com/) (v30+), open it once, click **Start Virtual Camera** -> **Stop Virtual Camera**, then close OBS.
+2. Download **`vhs-cam-setup.exe`** (Inno Setup installer) or standalone **`vhs-cam.exe`** from [GitHub Releases](https://github.com/bros-help/vhs-generator/releases/latest).
+3. Run `vhs-cam-setup.exe` and launch **VHS Virtual Camera** from the Start Menu (opens the GUI) or run `vhs-cam` in PowerShell with CLI flags.
 
+#### Option B: Build `.exe` + Inno Setup Installer Locally (PowerShell)
+```powershell
+winget install JRSoftware.InnoSetup
+git clone https://github.com/bros-help/vhs-generator.git
+cd vhs-generator\virtual-cam
+.\build_windows.ps1
+```
+Outputs `dist\installer\vhs-cam-setup.exe` and `dist\vhs-cam-standalone.exe`.
+
+#### Option C: Run Directly from Python
 ```powershell
 git clone https://github.com/bros-help/vhs-generator.git
 cd vhs-generator\virtual-cam
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+python vhs_cam.py --camera 0 --preset worn --date "DEC 03 1996" --preview
 ```
 
 ---

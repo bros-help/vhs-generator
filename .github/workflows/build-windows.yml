@@ -1,0 +1,82 @@
+name: Build Windows EXE & Inno Setup Installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "virtual-cam/**"
+      - ".github/workflows/build-windows.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies & PyInstaller
+        working-directory: virtual-cam
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Test VHS pipeline (--test-output)
+        working-directory: virtual-cam
+        run: |
+          python vhs_cam.py --test --preset worn --test-output ci_test_vhs.png
+          if (!(Test-Path ci_test_vhs.png)) { throw "Missing ci_test_vhs.png" }
+
+      - name: Build folder exe (for Inno Setup)
+        working-directory: virtual-cam
+        run: |
+          pyinstaller --noconfirm --clean --onedir --console --name vhs-cam --icon assets\vhs-icon.ico --collect-all pyvirtualcam --collect-all cv2 vhs_cam.py
+
+      - name: Build standalone single-file exe
+        working-directory: virtual-cam
+        run: |
+          pyinstaller --noconfirm --clean --onefile --console --name vhs-cam --icon assets\vhs-icon.ico --collect-all pyvirtualcam --collect-all cv2 --distpath dist\standalone vhs_cam.py
+
+      - name: Test compiled standalone vhs-cam.exe
+        working-directory: virtual-cam
+        run: |
+          .\dist\standalone\vhs-cam.exe --test --preset cctv --test-output exe_test_vhs.png
+          if (!(Test-Path exe_test_vhs.png)) { throw "Compiled vhs-cam.exe failed!" }
+
+      - name: Install Inno Setup 6
+        run: choco install innosetup -y
+
+      - name: Compile Inno Setup installer (vhs-cam-setup.exe)
+        working-directory: virtual-cam
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\vhs-cam.iss
+          if (!(Test-Path dist\installer\vhs-cam-setup.exe)) { throw "Missing vhs-cam-setup.exe" }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vhs-cam-windows
+          path: |
+            virtual-cam/dist/installer/vhs-cam-setup.exe
+            virtual-cam/dist/standalone/vhs-cam.exe
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
+          name: VHS Virtual Camera Windows Release
+          draft: false
+          prerelease: false
+          files: |
+            virtual-cam/dist/installer/vhs-cam-setup.exe
+            virtual-cam/dist/standalone/vhs-cam.exe

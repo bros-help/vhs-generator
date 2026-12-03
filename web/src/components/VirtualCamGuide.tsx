@@ -98,24 +98,24 @@ const PLATFORM_GUIDES: Record<
     ],
   },
   windows: {
-    title: "Windows 10 / 11 (OBS Virtual Camera)",
-    subtitle: "Uses the OBS Studio Virtual Camera driver via pyvirtualcam (no OBS window needed at runtime).",
+    title: "Windows 10 / 11 (Inno Setup .exe or Python)",
+    subtitle: "Uses the OBS Virtual Camera driver. Download vhs-cam-setup.exe from GitHub Releases or build from source.",
     steps: [
       {
         label: "1. Register OBS Virtual Camera driver (one-time)",
         code: `# Install OBS Studio (30+): https://obsproject.com\n# Open OBS once -> Click "Start Virtual Camera" -> Click "Stop Virtual Camera" -> Close OBS`,
       },
       {
-        label: "2. Clone repo & create Python venv (PowerShell)",
-        code: `git clone https://github.com/bros-help/vhs-generator.git\ncd vhs-generator\\virtual-cam\npython -m venv .venv\n.venv\\Scripts\\Activate.ps1\npip install -r requirements.txt`,
+        label: "2. Install via Inno Setup (vhs-cam-setup.exe) or winget/build",
+        code: `# Download vhs-cam-setup.exe or standalone vhs-cam.exe:\nhttps://github.com/bros-help/vhs-generator/releases/latest`,
       },
       {
-        label: "3. Start VHS virtual camera (select OBS Virtual Camera in Discord/Zoom)",
-        code: `python vhs_cam.py --camera 0 --preset worn --date "DEC 03 1996" --preview`,
+        label: "3. Or run/build locally from PowerShell",
+        code: `git clone https://github.com/bros-help/vhs-generator.git\ncd vhs-generator\\virtual-cam\n.\\build_windows.ps1   # builds vhs-cam.exe + vhs-cam-setup.exe`,
       },
       {
-        label: "4. Test offline without a webcam",
-        code: `python vhs_cam.py --test --preset cctv --test-output sample_vhs.png`,
+        label: "4. Launch GUI or CLI flags",
+        code: `vhs-cam.exe --gui\nvhs-cam.exe --camera 0 --preset worn --date "DEC 03 1996" --preview`,
       },
     ],
   },

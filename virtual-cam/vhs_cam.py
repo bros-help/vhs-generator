@@ -10,13 +10,16 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import cv2
 import numpy as np
+
+APP_VERSION = "1.0.0"
 
 
 @dataclass(frozen=True)
@@ -460,9 +463,295 @@ class FrameSource:
             self.cap.release()
 
 
+def run_virtual_camera_loop(
+    camera_arg: str,
+    use_test: bool,
+    width: int,
+    height: int,
+    fps: int,
+    preset_key: str,
+    osd_enabled: bool,
+    osd_date: Optional[str],
+    osd_speed: Optional[str],
+    preview: bool,
+    device: Optional[str],
+    stop_event: Optional[threading.Event] = None,
+    status_cb: Optional[Callable[[str], None]] = None,
+) -> int:
+    preset = PRESETS[preset_key]
+    processor = VhsProcessor(
+        width=width,
+        height=height,
+        preset=preset,
+        osd_enabled=osd_enabled,
+        osd_date=osd_date,
+        osd_speed=osd_speed,
+    )
+
+    def log(msg: str) -> None:
+        print(msg)
+        if status_cb:
+            status_cb(msg)
+
+    source = FrameSource(camera_arg, use_test=use_test, width=width, height=height, fps=fps)
+
+    try:
+        try:
+            import pyvirtualcam  # Lazy import so --test-output works without loopback drivers
+        except ImportError as exc:
+            raise RuntimeError(
+                f"pyvirtualcam is required for virtual camera output ({exc}). "
+                "Install dependencies with: pip install -r requirements.txt"
+            ) from exc
+
+        cam_kwargs = {
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "fmt": pyvirtualcam.PixelFormat.BGR,
+        }
+        if device:
+            cam_kwargs["device"] = device
+
+        log(
+            f"Starting VHS Virtual Camera [{preset.name}] at {width}x{height}@{fps}fps "
+            f"(source={'test-signal' if use_test else camera_arg})"
+        )
+
+        start = time.monotonic()
+        with pyvirtualcam.Camera(**cam_kwargs) as vcam:
+            log(f"Streaming to virtual camera: {vcam.device}")
+            while not (stop_event and stop_event.is_set()):
+                elapsed = time.monotonic() - start
+                raw = source.read(elapsed)
+                processed = processor.process(raw, elapsed)
+                vcam.send(processed)
+
+                if preview:
+                    cv2.imshow("VHS // DECK-96 Preview (press q to quit)", processed)
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in (ord("q"), 27):
+                        break
+
+                vcam.sleep_until_next_frame()
+    except KeyboardInterrupt:
+        log("Stopped VHS Virtual Camera.")
+    finally:
+        source.close()
+        if preview:
+            cv2.destroyAllWindows()
+
+    return 0
+
+
+def launch_gui() -> int:
+    """Compact dark desktop launcher for Windows/Linux when started without CLI flags."""
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+
+    root = tk.Tk()
+    root.title(f"VHS // DECK-96 Virtual Camera v{APP_VERSION}")
+    root.geometry("500x470")
+    root.resizable(False, False)
+    root.configure(bg="#0a0b0e")
+
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    style.configure("TFrame", background="#0a0b0e")
+    style.configure("Panel.TFrame", background="#111318")
+    style.configure("TLabel", background="#111318", foreground="#eceff4", font=("Consolas", 10))
+    style.configure("Title.TLabel", background="#0a0b0e", foreground="#39ff85", font=("Consolas", 13, "bold"))
+    style.configure("Sub.TLabel", background="#0a0b0e", foreground="#8b93a7", font=("Consolas", 9))
+    style.configure("TCheckbutton", background="#111318", foreground="#eceff4", font=("Consolas", 10))
+
+    stop_event = threading.Event()
+    worker_thread: Optional[threading.Thread] = None
+
+    source_mode = tk.StringVar(value="camera")
+    camera_idx = tk.StringVar(value="0")
+    file_path = tk.StringVar(value="")
+    preset_var = tk.StringVar(value="worn")
+    res_var = tk.StringVar(value="640x480")
+    fps_var = tk.StringVar(value="30")
+    osd_var = tk.BooleanVar(value=True)
+    date_var = tk.StringVar(value="DEC 03 1996")
+    speed_var = tk.StringVar(value="SP")
+    preview_var = tk.BooleanVar(value=True)
+    status_var = tk.StringVar(value="Ready. Requires OBS Virtual Camera (Windows) or v4l2loopback (Linux).")
+
+    header = ttk.Frame(root)
+    header.pack(fill="x", padx=16, pady=(14, 8))
+    ttk.Label(header, text="VHS // DECK-96 VIRTUAL CAMERA", style="Title.TLabel").pack(anchor="w")
+    ttk.Label(header, text="Select input source & tape preset for Discord / Zoom / OBS", style="Sub.TLabel").pack(anchor="w")
+
+    panel = ttk.Frame(root, style="Panel.TFrame", padding=14)
+    panel.pack(fill="both", expand=True, padx=16, pady=6)
+
+    def row(r: int, label_text: str) -> ttk.Frame:
+        ttk.Label(panel, text=label_text).grid(row=r, column=0, sticky="w", pady=6, padx=(0, 10))
+        holder = ttk.Frame(panel, style="Panel.TFrame")
+        holder.grid(row=r, column=1, sticky="ew", pady=6)
+        return holder
+
+    panel.columnconfigure(1, weight=1)
+
+    # Source
+    r0 = row(0, "Input Source:")
+    src_combo = ttk.Combobox(r0, textvariable=source_mode, values=["camera", "test", "file"], state="readonly", width=10)
+    src_combo.pack(side="left")
+    cam_entry = ttk.Entry(r0, textvariable=camera_idx, width=8)
+    cam_entry.pack(side="left", padx=(6, 0))
+
+    def pick_file() -> None:
+        chosen = filedialog.askopenfilename(
+            title="Select video or image file",
+            filetypes=[("Media files", "*.mp4 *.mkv *.avi *.mov *.webm *.png *.jpg *.jpeg")],
+        )
+        if chosen:
+            file_path.set(chosen)
+            source_mode.set("file")
+
+    browse_btn = tk.Button(r0, text="Browse...", command=pick_file, bg="#181c24", fg="#eceff4", relief="flat", padx=8)
+    browse_btn.pack(side="left", padx=(6, 0))
+
+    # Preset
+    r1 = row(1, "Tape Preset:")
+    ttk.Combobox(r1, textvariable=preset_var, values=["1992", "worn", "cctv", "clean"], state="readonly", width=14).pack(side="left")
+
+    # Resolution & FPS
+    r2 = row(2, "Format:")
+    ttk.Combobox(r2, textvariable=res_var, values=["640x480", "800x600", "1280x720"], state="readonly", width=11).pack(side="left")
+    ttk.Combobox(r2, textvariable=fps_var, values=["30", "60"], state="readonly", width=5).pack(side="left", padx=(6, 0))
+    ttk.Label(r2, text="FPS").pack(side="left", padx=(4, 0))
+
+    # OSD
+    r3 = row(3, "VCR OSD:")
+    ttk.Checkbutton(r3, text="Enabled", variable=osd_var).pack(side="left")
+    ttk.Combobox(r3, textvariable=speed_var, values=["SP", "LP", "EP"], state="readonly", width=4).pack(side="left", padx=(8, 0))
+
+    r4 = row(4, "OSD Date:")
+    ttk.Entry(r4, textvariable=date_var, width=18).pack(side="left")
+
+    r5 = row(5, "Local Preview:")
+    ttk.Checkbutton(r5, text="Show preview window", variable=preview_var).pack(side="left")
+
+    # Status box
+    status_lbl = tk.Label(
+        panel,
+        textvariable=status_var,
+        bg="#0b0d12",
+        fg="#39ff85",
+        wraplength=430,
+        justify="left",
+        anchor="w",
+        padx=10,
+        pady=8,
+        font=("Consolas", 9),
+    )
+    status_lbl.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(12, 8))
+
+    btn_row = ttk.Frame(panel, style="Panel.TFrame")
+    btn_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+
+    def set_status(msg: str) -> None:
+        root.after(0, lambda: status_var.set(msg))
+
+    def on_stop() -> None:
+        stop_event.set()
+        start_btn.config(state="normal")
+        stop_btn.config(state="disabled")
+        set_status("Stopped.")
+
+    def on_start() -> None:
+        nonlocal worker_thread
+        if worker_thread and worker_thread.is_alive():
+            return
+        stop_event.clear()
+        start_btn.config(state="disabled")
+        stop_btn.config(state="normal")
+
+        mode = source_mode.get()
+        use_test = mode == "test"
+        cam_arg = file_path.get() if mode == "file" else camera_idx.get().strip() or "0"
+        if mode == "file" and not cam_arg:
+            messagebox.showwarning("VHS // DECK-96", "Pick a video or image file first.")
+            on_stop()
+            return
+
+        w_str, h_str = res_var.get().split("x")
+
+        def worker() -> None:
+            try:
+                run_virtual_camera_loop(
+                    camera_arg=cam_arg,
+                    use_test=use_test,
+                    width=int(w_str),
+                    height=int(h_str),
+                    fps=int(fps_var.get()),
+                    preset_key=preset_var.get(),
+                    osd_enabled=osd_var.get(),
+                    osd_date=date_var.get().strip() or None,
+                    osd_speed=speed_var.get(),
+                    preview=preview_var.get(),
+                    device=None,
+                    stop_event=stop_event,
+                    status_cb=set_status,
+                )
+            except Exception as exc:
+                err_msg = str(exc)
+                set_status(f"Error: {err_msg}")
+                root.after(0, lambda: messagebox.showerror("Virtual Camera Error", err_msg))
+            finally:
+                root.after(0, lambda: (start_btn.config(state="normal"), stop_btn.config(state="disabled")))
+
+        worker_thread = threading.Thread(target=worker, daemon=True)
+        worker_thread.start()
+
+    start_btn = tk.Button(
+        btn_row,
+        text="START VIRTUAL CAMERA",
+        command=on_start,
+        bg="#39ff85",
+        fg="#0a0b0e",
+        activebackground="#2ce072",
+        font=("Consolas", 10, "bold"),
+        relief="flat",
+        padx=14,
+        pady=8,
+    )
+    start_btn.pack(side="left", expand=True, fill="x", padx=(0, 6))
+
+    stop_btn = tk.Button(
+        btn_row,
+        text="STOP",
+        command=on_stop,
+        state="disabled",
+        bg="#252a34",
+        fg="#eceff4",
+        font=("Consolas", 10, "bold"),
+        relief="flat",
+        padx=14,
+        pady=8,
+    )
+    stop_btn.pack(side="right")
+
+    def on_close() -> None:
+        stop_event.set()
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    root.mainloop()
+    return 0
+
+
 def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Real-time VHS virtual camera (Linux v4l2loopback / Windows OBS Virtual Camera)."
+    )
+    parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="Launch desktop control panel GUI.",
     )
     parser.add_argument(
         "--camera",
@@ -502,7 +791,14 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else argv
+    if getattr(sys, "frozen", False) and len(raw_argv) == 0:
+        return launch_gui()
+
     args = parse_args(argv)
+    if args.gui:
+        return launch_gui()
+
     preset = PRESETS[args.preset]
     processor = VhsProcessor(
         width=args.width,
@@ -513,12 +809,13 @@ def main(argv: Optional[list[str]] = None) -> int:
         osd_speed=args.speed,
     )
 
-    use_test = args.test or (args.test_output is not None and args.camera == "0" and not os.path.exists("/dev/video0"))
-    source = FrameSource(args.camera, use_test=use_test, width=args.width, height=args.height, fps=args.fps)
+    use_test = args.test or (
+        args.test_output is not None and args.camera == "0" and not os.path.exists("/dev/video0")
+    )
 
-    try:
-        if args.test_output:
-            # Render a few ticks so rolling tracking & motion state are active
+    if args.test_output:
+        source = FrameSource(args.camera, use_test=use_test, width=args.width, height=args.height, fps=args.fps)
+        try:
             out_frame = None
             for idx in range(3):
                 raw = source.read(elapsed=1.2 + idx * (1.0 / max(1, args.fps)))
@@ -531,55 +828,26 @@ def main(argv: Optional[list[str]] = None) -> int:
                 return 1
             print(f"Wrote VHS test frame ({args.width}x{args.height}, preset={args.preset}) -> {out_path}")
             return 0
+        finally:
+            source.close()
 
-        try:
-            import pyvirtualcam  # Lazy import so --test-output works without loopback drivers
-        except ImportError as exc:
-            print(
-                f"Error: pyvirtualcam is required for virtual camera output ({exc}). "
-                "Install dependencies with: pip install -r requirements.txt",
-                file=sys.stderr,
-            )
-            return 1
-
-        cam_kwargs = {
-            "width": args.width,
-            "height": args.height,
-            "fps": args.fps,
-            "fmt": pyvirtualcam.PixelFormat.BGR,
-        }
-        if args.device:
-            cam_kwargs["device"] = args.device
-
-        print(
-            f"Starting VHS Virtual Camera [{preset.name}] at {args.width}x{args.height}@{args.fps}fps "
-            f"(source={'test-signal' if use_test else args.camera})"
+    try:
+        return run_virtual_camera_loop(
+            camera_arg=args.camera,
+            use_test=use_test,
+            width=args.width,
+            height=args.height,
+            fps=args.fps,
+            preset_key=args.preset,
+            osd_enabled=not args.no_osd,
+            osd_date=args.date,
+            osd_speed=args.speed,
+            preview=args.preview,
+            device=args.device,
         )
-
-        start = time.monotonic()
-        with pyvirtualcam.Camera(**cam_kwargs) as vcam:
-            print(f"Streaming to virtual camera device: {vcam.device}")
-            while True:
-                elapsed = time.monotonic() - start
-                raw = source.read(elapsed)
-                processed = processor.process(raw, elapsed)
-                vcam.send(processed)
-
-                if args.preview:
-                    cv2.imshow("VHS // DECK-96 Preview (press q to quit)", processed)
-                    key = cv2.waitKey(1) & 0xFF
-                    if key in (ord("q"), 27):
-                        break
-
-                vcam.sleep_until_next_frame()
-    except KeyboardInterrupt:
-        print("\nStopped VHS Virtual Camera.")
-    finally:
-        source.close()
-        if args.preview:
-            cv2.destroyAllWindows()
-
-    return 0
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

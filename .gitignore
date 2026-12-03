@@ -11,7 +11,11 @@ next-env.d.ts
 __pycache__/
 *.py[cod]
 .venv/
+.venv-build/
 venv/
+virtual-cam/dist/
+virtual-cam/build/
+*.spec
 *.png
 *.webm
 *.mp4
