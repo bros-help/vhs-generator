@@ -2,7 +2,7 @@
 
 Real-time analog VHS & CRT video generator for the browser (**WebGL2** at 60 FPS) plus a native Python system virtual camera (**Linux `v4l2loopback` & Windows OBS Virtual Camera**) for Discord, Zoom, and OBS.
 
-- **Live Web Studio:** *(deploy link will be updated after Vercel deployment)*
+- **Live Web Studio:** https://vhs-generator.vercel.app (Clean Feed: https://vhs-generator.vercel.app/cam)
 - **Repository:** https://github.com/bros-help/vhs-generator
 
 ---
